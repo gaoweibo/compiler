@@ -171,7 +171,24 @@ impl UnionFind {
         //
         // The core invariant you are maintaining: **every equivalence class
         // has at most one concrete type**.
-        todo!("asmt-2 §3.3: UnionFind::bind")
+        let root = self.find(x);
+        match self.concrete[root] {
+            None => {
+                self.concrete[root] = Some(dtype);
+                Ok(())
+            }
+            Some(ref existing) => {
+                if *existing == dtype {
+                    Ok(())
+                } else {
+                    Err(Error::TypeMismatch {
+                        symbol: symbol.to_string(),
+                        expected: existing.clone(),
+                        actual: dtype,
+                    })
+                }
+            }
+        }
     }
 
     /// Merge the equivalence classes containing `a` and `b` (union by rank).
@@ -203,7 +220,42 @@ impl UnionFind {
         //      bump its rank by 1.
         //   4. Write the merged concrete binding into the chosen root's
         //      slot; the other slot is unused from now on.
-        todo!("asmt-2 §3.3: UnionFind::union")
+        let mut ra = self.find(a);
+        let mut rb = self.find(b);
+        
+        if ra == rb {
+            return Ok(());
+        }
+        
+        // Merge concrete types
+        let concrete = match (self.concrete[ra].clone(), self.concrete[rb].clone()) {
+            (Some(t1), Some(t2)) => {
+                if t1 != t2 {
+                    return Err(Error::TypeMismatch {
+                        symbol: symbol.to_string(),
+                        expected: t1,
+                        actual: t2,
+                    });
+                }
+                Some(t1)
+            }
+            (Some(t), None) => Some(t),
+            (None, Some(t)) => Some(t),
+            (None, None) => None,
+        };
+        
+        // Union by rank
+        if self.rank[ra] < self.rank[rb] {
+            std::mem::swap(&mut ra, &mut rb);
+        }
+        
+        self.parent[rb] = ra;
+        if self.rank[ra] == self.rank[rb] {
+            self.rank[ra] += 1;
+        }
+        
+        self.concrete[ra] = concrete;
+        Ok(())
     }
 
     /// Return the concrete type currently bound to `x`'s equivalence class,
@@ -216,7 +268,8 @@ impl UnionFind {
         // Return `self.concrete[find(x)].clone()`.  Make sure to go through
         // `find` so that path compression is triggered and the answer
         // reflects all unions performed so far.
-        todo!("asmt-2 §3.3: UnionFind::resolve")
+        let root = self.find(x);
+        self.concrete[root].clone()
     }
 }
 
@@ -243,7 +296,22 @@ fn unify(uf: &mut UnionFind, a: &Ty, b: &Ty, symbol: &str) -> Result<(), Error> 
     // UnionFind operations do (`Error::TypeMismatch { symbol, expected,
     // actual }`) so the diagnostic stays consistent regardless of which
     // branch fails.
-    todo!("asmt-2 §3.4: unify — three cases")
+    match (a, b) {
+        (Ty::Concrete(x), Ty::Concrete(y)) => {
+            if x != y {
+                Err(Error::TypeMismatch {
+                    symbol: symbol.to_string(),
+                    expected: x.clone(),
+                    actual: y.clone(),
+                })
+            } else {
+                Ok(())
+            }
+        }
+        (Ty::Var(v), Ty::Concrete(c)) => uf.bind(*v, c.clone(), symbol),
+        (Ty::Concrete(c), Ty::Var(v)) => uf.bind(*v, c.clone(), symbol),
+        (Ty::Var(x), Ty::Var(y)) => uf.union(*x, *y, symbol),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -328,7 +396,39 @@ pub(crate) fn resolve_return_types(
     //   Conflicts (e.g. `type_infer_5`: both `return;` and `return t;`
     //   in one body) surface inside `unify` during Phase 2; this
     //   phase does not need any extra conflict checks.
-    todo!("asmt-2 §4.3: collect + resolve")
+    // Phase 2 — Collect
+    for elem in elements {
+        if let ast::ProgramElementInner::FnDef(fn_def) = &elem.inner {
+            collect_constraints(registry, globals, &pending_returns, &mut uf, fn_def)?;
+        }
+    }
+
+    // Phase 3 — Resolve
+    for (name, var) in pending_returns {
+        let dtype = match uf.resolve(var) {
+            Some(dt) => dt,
+            None => Dtype::Void, // fallback for functions with no return
+        };
+        
+        // Reject non-void/non-i32
+        if dtype != Dtype::Void && dtype != Dtype::I32 {
+            return Err(Error::UnsupportedReturnType {
+                symbol: name,
+                dtype,
+            });
+        }
+        
+        // Write back to registry
+        if let Some(ft) = registry.function_types.get_mut(&name) {
+            ft.return_dtype = dtype;
+        } else {
+            return Err(Error::FunctionNotDefined {
+                symbol: name,
+            });
+        }
+    }
+
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -499,7 +599,30 @@ impl Collector<'_> {
         // educational point is: a declared type on the LHS becomes a
         // `unify(lhs, rhs)` constraint rather than a direct equality
         // check, which is the only change from `type_infer.rs`'s R2 rule.
-        todo!("asmt-2: process_var_def")
+        match &def.inner {
+        ast::VarDefInner::Scalar(scalar) => {
+            let rhs = self.type_of_right_val(&scalar.val)?;
+            
+            if let Some(ts) = &def.type_specifier {
+                let lhs_ty = compose_var_def_dtype(Dtype::from(ts), &def.inner);
+                let lhs = Ty::concrete(lhs_ty);
+                unify(self.uf, &lhs, &rhs, &def.identifier)?;
+                self.env.insert(def.identifier.clone(), lhs);
+            } else {
+                self.env.insert(def.identifier.clone(), rhs);
+            }
+            Ok(())
+        }
+        ast::VarDefInner::Array(arr) => {
+            let elem_ty = def.type_specifier.as_ref()
+                .map(Dtype::from)
+                .unwrap_or(Dtype::I32);
+            let arr_ty = Dtype::array_of(elem_ty, arr.len);
+            self.check_array_initializer(&arr.initializer)?;
+            self.env.insert(def.identifier.clone(), Ty::concrete(arr_ty));
+            Ok(())
+        }
+    }
     }
 
     fn check_array_initializer(&mut self, init: &ast::ArrayInitializer) -> Result<(), Error> {
@@ -609,7 +732,19 @@ impl Collector<'_> {
         env_b: &HashMap<String, Ty>,
     ) -> Result<(), Error> {
         // TODO(asmt-2 §3.4): Implement if/else merge via unify.
-        todo!("asmt-2: merge_branches")
+        let base: Vec<(String, Ty)> = self.env
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        
+        for (name, base_ty) in base {
+            let a_ty = env_a.get(&name).unwrap_or(&base_ty);
+            let b_ty = env_b.get(&name).unwrap_or(&base_ty);
+            
+            unify(self.uf, a_ty, b_ty, &name)?;
+            self.env.insert(name, a_ty.clone());
+        }
+        Ok(())
     }
 
     /// Unify a while-body environment back into `self.env`.
@@ -624,7 +759,17 @@ impl Collector<'_> {
     #[allow(unused_variables)]
     fn merge_with_body(&mut self, branch_env: &HashMap<String, Ty>) -> Result<(), Error> {
         // TODO(asmt-2 §3.4): Implement while-body merge via unify.
-        todo!("asmt-2: merge_with_body")
+        let base: Vec<(String, Ty)> = self.env
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        
+        for (name, base_ty) in base {
+            let branch_ty = branch_env.get(&name).unwrap_or(&base_ty);
+            unify(self.uf, &base_ty, branch_ty, &name)?;
+        }
+        
+        Ok(())
     }
 
     // -----------------------------------------------------------------------
@@ -650,7 +795,16 @@ impl Collector<'_> {
     #[allow(unused_variables)]
     fn process_return(&mut self, stmt: &ast::ReturnStmt) -> Result<(), Error> {
         // TODO(asmt-2 §4.3): Feed the return expression into α_f.
-        todo!("asmt-2: process_return")
+        let actual = match &stmt.val {
+            Some(val) => self.type_of_right_val(val)?,
+            None => Ty::concrete(Dtype::Void),
+        };
+        
+        if let Some(var) = self.return_var {
+            unify(self.uf, &Ty::Var(var), &actual, self.fn_name)?;
+        }
+        
+        Ok(())
     }
 
     // -----------------------------------------------------------------------
@@ -737,7 +891,21 @@ impl Collector<'_> {
     fn type_of_fn_call(&mut self, call: &ast::FnCall) -> Result<Ty, Error> {
         // TODO(asmt-2 §4.3): Return Ty::Var for pending callees,
         // Ty::Concrete for registered ones.
-        todo!("asmt-2: type_of_fn_call")
+        for arg in &call.vals {
+            self.type_of_right_val(arg)?;
+        }
+        
+        let name = call.qualified_name();
+        
+        if let Some(&var) = self.pending.get(&name) {
+            Ok(Ty::Var(var))
+        } else if let Some(ft) = self.registry.function_types.get(&name) {
+            Ok(Ty::concrete(ft.return_dtype.clone()))
+        } else {
+            Err(Error::FunctionNotDefined {
+                symbol: name,
+            })
+        }
     }
 
     fn type_of_array_expr(&mut self, expr: &ast::ArrayExpr) -> Result<Ty, Error> {
