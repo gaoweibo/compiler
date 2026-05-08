@@ -17,6 +17,7 @@ impl Display for BuiltIn {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result<(), Error> {
         match self {
             BuiltIn::Int => write!(f, "int"),
+            BuiltIn::Float => write!(f, "f32"),
         }
     }
 }
@@ -30,6 +31,7 @@ impl Display for TypeSpecifierInner {
             TypeSpecifierInner::BuiltIn(b) => write!(f, "{}", b),
             TypeSpecifierInner::Composite(name) => write!(f, "{}", name),
             TypeSpecifierInner::Reference(inner) => write!(f, "&[{}]", inner.inner),
+            TypeSpecifierInner::Array(inner, len) => write!(f, "[{}; {}]", inner.inner, len),
         }
     }
 }
@@ -252,12 +254,14 @@ impl Display for ExprUnitInner {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result<(), Error> {
         match self {
             ExprUnitInner::Num(n) => write!(f, "{}", n),
+            ExprUnitInner::FloatNum(v) => write!(f, "{}", v),
             ExprUnitInner::Id(id) => write!(f, "{}", id),
             ExprUnitInner::ArithExpr(a) => write!(f, "{}", a),
             ExprUnitInner::FnCall(fc) => write!(f, "{}", fc),
             ExprUnitInner::ArrayExpr(ae) => write!(f, "{}", ae),
             ExprUnitInner::MemberExpr(me) => write!(f, "{}", me),
             ExprUnitInner::Reference(id) => write!(f, "&{}", id),
+            ExprUnitInner::As(inner, ty) => write!(f, "({} as {})", inner, ty.inner),
         }
     }
 }

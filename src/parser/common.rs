@@ -127,3 +127,11 @@ pub(crate) fn parse_num(pair: Pair) -> ParseResult<i32> {
         source,
     })
 }
+
+/// Parses a floating-point literal from a `float_num` parse-tree node.
+pub(crate) fn parse_float(pair: Pair) -> ParseResult<f64> {
+    let literal = pair.as_str().to_string();
+    literal
+        .parse()
+        .map_err(|_| Error::Grammar(format!("invalid float literal `{literal}`")))
+}

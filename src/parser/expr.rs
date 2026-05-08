@@ -1,6 +1,6 @@
 use crate::ast;
 
-use super::common::{get_pos, grammar_error, parse_num, Pair, ParseResult, Rule};
+use super::common::{get_pos, grammar_error, parse_float, parse_num, Pair, ParseResult, Rule};
 use super::ParseContext;
 
 impl<'a> ParseContext<'a> {
@@ -441,23 +441,13 @@ impl<'a> ParseContext<'a> {
         Err(grammar_error("arith_mul_op", &pair_for_error))
     }
 
-    /// Parses an `expr_unit` node into a boxed [`ast::ExprUnit`].
+    /// Parses an `expr_unit_base` node into a boxed [`ast::ExprUnit`].
     ///
-    /// An expression unit is the atomic building block of arithmetic
-    /// expressions.  The method handles the following forms, in order of
-    /// precedence:
-    /// 1. Negated integer literal: `-<num>`.
-    /// 2. Parenthesised arithmetic expression: `(<arith_expr>)`.
-    /// 3. Function call: `<fn_call>`.
-    /// 4. Plain integer literal: `<num>`.
-    /// 5. Reference: `&<identifier>`.
-    /// 6. Identifier with optional field/index suffixes (left-value chain).
-    ///
-    /// Returns [`Error::Grammar`] if none of the forms matches.
+    /// The base form covers atomic expressions without trailing casts.
     ///
     /// # Arguments
-    /// * `pair` – the `expr_unit` parse-tree node.
-    pub(crate) fn parse_expr_unit(&self, pair: Pair) -> ParseResult<Box<ast::ExprUnit>> {
+    /// * `pair` – the `expr_unit_base` parse-tree node.
+    fn parse_expr_unit_base(&self, pair: Pair) -> ParseResult<Box<ast::ExprUnit>> {
         let pair_for_error = pair.clone();
         let pos = get_pos(&pair);
         let inner_pairs: Vec<_> = pair.into_inner().collect();
@@ -481,6 +471,17 @@ impl<'a> ParseContext<'a> {
             }));
         }
 
+        if filtered.len() == 2
+            && filtered[0].as_rule() == Rule::op_sub
+            && filtered[1].as_rule() == Rule::float_num
+        {
+            let num = parse_float(filtered[1].clone())?;
+            return Ok(Box::new(ast::ExprUnit {
+                pos,
+                inner: ast::ExprUnitInner::FloatNum(-num),
+            }));
+        }
+
         // `(<arith_expr>)` — parenthesised arithmetic expression.
         if filtered.len() == 1 && filtered[0].as_rule() == Rule::arith_expr {
             return Ok(Box::new(ast::ExprUnit {
@@ -494,6 +495,15 @@ impl<'a> ParseContext<'a> {
             return Ok(Box::new(ast::ExprUnit {
                 pos,
                 inner: ast::ExprUnitInner::FnCall(self.parse_fn_call(filtered[0].clone())?),
+            }));
+        }
+
+        // `<float_num>` — plain floating-point literal.
+        if filtered.len() == 1 && filtered[0].as_rule() == Rule::float_num {
+            let num = parse_float(filtered[0].clone())?;
+            return Ok(Box::new(ast::ExprUnit {
+                pos,
+                inner: ast::ExprUnitInner::FloatNum(num),
             }));
         }
 
@@ -544,6 +554,36 @@ impl<'a> ParseContext<'a> {
         }
 
         Err(grammar_error("expr_unit", &pair_for_error))
+    }
+
+    /// Parses an `expr_unit` node into a boxed [`ast::ExprUnit`].
+    pub(crate) fn parse_expr_unit(&self, pair: Pair) -> ParseResult<Box<ast::ExprUnit>> {
+        let pair_for_error = pair.clone();
+        let pos = get_pos(&pair);
+        let inner_pairs: Vec<_> = pair.into_inner().collect();
+
+        let base_pair = inner_pairs
+            .iter()
+            .find(|p| p.as_rule() == Rule::expr_unit_base)
+            .cloned()
+            .ok_or_else(|| grammar_error("expr_unit", &pair_for_error))?;
+        let base = self.parse_expr_unit_base(base_pair)?;
+
+        let mut as_target = None;
+        for inner in inner_pairs {
+            if inner.as_rule() == Rule::type_spec {
+                as_target = self.parse_type_spec(inner)?;
+            }
+        }
+
+        if let Some(target) = as_target {
+            return Ok(Box::new(ast::ExprUnit {
+                pos,
+                inner: ast::ExprUnitInner::As(base, Box::new(target)),
+            }));
+        }
+
+        Ok(base)
     }
 
     /// Parses an `index_expr` node into a boxed [`ast::IndexExpr`].

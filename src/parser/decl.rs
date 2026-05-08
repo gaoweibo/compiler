@@ -175,6 +175,32 @@ impl<'a> ParseContext<'a> {
 
         for child in &children {
             match child.as_rule() {
+                Rule::array_type => {
+                    let mut inner_type_spec = None;
+                    let mut len = None;
+
+                    for child in child.clone().into_inner() {
+                        match child.as_rule() {
+                            Rule::type_spec => {
+                                inner_type_spec = self.parse_type_spec(child)?;
+                            }
+                            Rule::num => {
+                                len = Some(parse_num(child)? as usize);
+                            }
+                            _ => {}
+                        }
+                    }
+
+                    return Ok(Some(ast::TypeSpecifier {
+                        pos,
+                        inner: ast::TypeSpecifierInner::Array(
+                            Box::new(
+                                inner_type_spec.expect("array_type must contain inner type_spec"),
+                            ),
+                            len.expect("array_type must contain a length"),
+                        ),
+                    }));
+                }
                 Rule::ref_type => {
                     // A reference type wraps an inner type_spec: `&<inner>`.
                     let ref_children: Vec<_> = child.clone().into_inner().collect();
@@ -195,6 +221,13 @@ impl<'a> ParseContext<'a> {
                     return Ok(Some(ast::TypeSpecifier {
                         pos,
                         inner: ast::TypeSpecifierInner::BuiltIn(ast::BuiltIn::Int),
+                    }));
+                }
+                Rule::kw_f32 => {
+                    // Built-in floating-point type.
+                    return Ok(Some(ast::TypeSpecifier {
+                        pos,
+                        inner: ast::TypeSpecifierInner::BuiltIn(ast::BuiltIn::Float),
                     }));
                 }
                 Rule::identifier => {

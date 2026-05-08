@@ -9,7 +9,7 @@
 use crate::ast::{self, ArrayInitializer, AssignmentStmt, RightValList};
 use crate::ir::function::{BlockLabel, FunctionGenerator};
 use crate::ir::gen::conversions::{compose_var_decl_dtype, compose_var_def_dtype};
-use crate::ir::stmt::{ArithBinOp, CmpPredicate, StmtInner};
+use crate::ir::stmt::{ArithBinOp, CmpPredicate, FCmpPredicate, FloatBinOp, StmtInner};
 use crate::ir::types::Dtype;
 use crate::ir::value::{Local, Operand};
 use crate::ir::Error;
@@ -56,6 +56,7 @@ impl FunctionGenerator<'_> {
 
         let arguments = function_type.arguments.clone();
         let return_dtype = function_type.return_dtype.clone();
+        self.return_dtype = Some(return_dtype.clone());
         // The entry label is the function's link name so that the IR's
         // entry-block label matches the `@symbol` emitted by the printer.
         let entry_label = self.resolve_link_name(identifier);
@@ -92,6 +93,7 @@ impl FunctionGenerator<'_> {
             if !matches!(stmt.inner, StmtInner::Return(_)) {
                 match &return_dtype {
                     Dtype::I32 => self.emit_return(Some(Operand::from(0))),
+                    Dtype::F32 => self.emit_return(Some(Operand::from(0.0))),
                     Dtype::Void => self.emit_return(None),
                     other => unreachable!(
                         "function {} has return type {other} which \
@@ -146,7 +148,12 @@ impl FunctionGenerator<'_> {
     pub fn handle_assignment_stmt(&mut self, stmt: &AssignmentStmt) -> Result<(), Error> {
         let left = self.handle_left_val(&stmt.left_val)?;
         let right = self.handle_right_val(&stmt.right_val)?;
-        self.emit_store(right, left);
+        let target_dtype = match left.dtype() {
+            Dtype::Pointer { pointee } => pointee.as_ref().clone(),
+            other => other.clone(),
+        };
+        let coerced = self.coerce_to(right, &target_dtype);
+        self.emit_store(coerced, left);
         Ok(())
     }
 
@@ -186,9 +193,60 @@ impl FunctionGenerator<'_> {
     ///
     /// Combines [`allocate_pointer_local`] with an immediate `store` instruction.
     fn define_scalar_local(&mut self, pointee: Dtype, right_val: Operand) -> Local {
-        let local = self.allocate_pointer_local(pointee);
-        self.emit_store(right_val, Operand::from(&local));
+        let local = self.allocate_pointer_local(pointee.clone());
+        let coerced = self.coerce_to(right_val, &pointee);
+        self.emit_store(coerced, Operand::from(&local));
         local
+    }
+
+    /// Converts an operand to `float` when needed.
+    fn coerce_to_f32(&mut self, operand: Operand) -> Operand {
+        match operand.dtype() {
+            Dtype::F32 => operand,
+            Dtype::I32 => {
+                let dst = Operand::from(self.fresh_local(Dtype::F32));
+                self.emit_sitofp(operand, dst.clone());
+                dst
+            }
+            _ => operand,
+        }
+    }
+
+    /// Converts an operand to `i32` when needed.
+    fn coerce_to_i32(&mut self, operand: Operand) -> Operand {
+        match operand.dtype() {
+            Dtype::I32 => operand,
+            Dtype::F32 => {
+                let dst = Operand::from(self.fresh_local(Dtype::I32));
+                self.emit_fptosi(operand, dst.clone());
+                dst
+            }
+            _ => operand,
+        }
+    }
+
+    /// Coerces `operand` to `target` if the pair is a supported numeric conversion.
+    fn coerce_to(&mut self, operand: Operand, target: &Dtype) -> Operand {
+        if operand.dtype() == target {
+            return operand;
+        }
+        match target {
+            Dtype::F32 => self.coerce_to_f32(operand),
+            Dtype::I32 => self.coerce_to_i32(operand),
+            _ => operand,
+        }
+    }
+
+    /// Returns the element type stored by an array pointer.
+    fn array_element_dtype(&self, base_ptr: &Operand) -> Result<Dtype, Error> {
+        match base_ptr.dtype() {
+            Dtype::Pointer { pointee } => match pointee.as_ref() {
+                Dtype::Array { element, .. } => Ok(element.as_ref().clone()),
+                other => Ok(other.clone()),
+            },
+            Dtype::Array { element, .. } => Ok(element.as_ref().clone()),
+            _ => Err(Error::InvalidArrayExpression),
+        }
     }
 
     /// Resolves the element/scalar type of a local variable.
@@ -244,9 +302,11 @@ impl FunctionGenerator<'_> {
     /// - `base_ptr`: operand pointing to the first element of the array.
     /// - `vals`: list of right-hand-side values to store sequentially.
     pub fn init_array(&mut self, base_ptr: &Operand, vals: &RightValList) -> Result<(), Error> {
+        let element_dtype = self.array_element_dtype(base_ptr)?;
         for (i, val) in vals.iter().enumerate() {
-            let element_ptr = Operand::from(self.fresh_local(Dtype::ptr_to(Dtype::I32)));
-            let right_elem = self.handle_right_val(val)?;
+            let element_ptr = Operand::from(self.fresh_local(Dtype::ptr_to(element_dtype.clone())));
+            let raw_elem = self.handle_right_val(val)?;
+            let right_elem = self.coerce_to(raw_elem, &element_dtype);
 
             self.emit_gep(element_ptr.clone(), base_ptr.clone(), array_index_operand(i));
             self.emit_store(right_elem, element_ptr);
@@ -267,9 +327,11 @@ impl FunctionGenerator<'_> {
         match initializer {
             ArrayInitializer::ExplicitList(vals) => self.init_array(base_ptr, vals),
             ArrayInitializer::Fill { val, count } => {
-                let fill_val = self.handle_right_val(val)?;
+                let element_dtype = self.array_element_dtype(base_ptr)?;
+                let raw_fill = self.handle_right_val(val)?;
+                let fill_val = self.coerce_to(raw_fill, &element_dtype);
                 for i in 0..*count {
-                    let element_ptr = Operand::from(self.fresh_local(Dtype::ptr_to(Dtype::I32)));
+                    let element_ptr = Operand::from(self.fresh_local(Dtype::ptr_to(element_dtype.clone())));
                     self.emit_gep(element_ptr.clone(), base_ptr.clone(), array_index_operand(i));
                     self.emit_store(fill_val.clone(), element_ptr);
                 }
@@ -319,12 +381,13 @@ impl FunctionGenerator<'_> {
                 symbol: function_name,
             }),
             Some(function_type) => {
-                // `FunctionType::try_from` whitelists return types to Void/I32
+                // `FunctionType::try_from` whitelists return types to Void/I32/F32
                 // at registration; any other variant here would indicate a
                 // broken invariant in the front-end.
                 let retval = match &function_type.return_dtype {
                     Dtype::Void => None,
                     Dtype::I32 => Some(Operand::from(self.fresh_local(Dtype::I32))),
+                    Dtype::F32 => Some(Operand::from(self.fresh_local(Dtype::F32))),
                     other => unreachable!(
                         "registered function {function_name} has return type {other} \
                          which FunctionType::try_from should have rejected"
@@ -426,11 +489,18 @@ impl FunctionGenerator<'_> {
     /// Emits a void `return` when no value is present, or evaluates the return
     /// expression and emits a value-carrying `return` otherwise.
     pub fn handle_return_stmt(&mut self, stmt: &ast::ReturnStmt) -> Result<(), Error> {
-        match &stmt.val {
-            None => {
-                self.emit_return(None);
+        let return_dtype = self.return_dtype.clone();
+        match (&stmt.val, return_dtype) {
+            (None, Some(Dtype::Void)) | (None, None) => self.emit_return(None),
+            (None, Some(Dtype::I32)) => self.emit_return(Some(Operand::from(0))),
+            (None, Some(Dtype::F32)) => self.emit_return(Some(Operand::from(0.0))),
+            (None, Some(_)) => self.emit_return(None),
+            (Some(val), Some(dtype)) => {
+                let raw_val = self.handle_right_val(val)?;
+                let coerced = self.coerce_to(raw_val, &dtype);
+                self.emit_return(Some(coerced));
             }
-            Some(val) => {
+            (Some(val), None) => {
                 let val = self.handle_right_val(val)?;
                 self.emit_return(Some(val));
             }
@@ -476,12 +546,18 @@ impl FunctionGenerator<'_> {
         let right = self.handle_expr_unit(&expr.right)?;
 
         let dst = Operand::from(self.fresh_local(Dtype::I1));
-        self.emit_cmp(
-            CmpPredicate::from(&expr.op),
-            left,
-            right,
-            dst.clone(),
-        );
+        if matches!(left.dtype(), Dtype::F32) || matches!(right.dtype(), Dtype::F32) {
+            let left = self.coerce_to_f32(left);
+            let right = self.coerce_to_f32(right);
+            self.emit_fcmp(FCmpPredicate::from(&expr.op), left, right, dst.clone());
+        } else {
+            self.emit_cmp(
+                CmpPredicate::from(&expr.op),
+                left,
+                right,
+                dst.clone(),
+            );
+        }
         self.emit_cjump(dst, true_label, false_label);
 
         Ok(())
@@ -495,6 +571,7 @@ impl FunctionGenerator<'_> {
     fn handle_expr_unit(&mut self, unit: &ast::ExprUnit) -> Result<Operand, Error> {
         let operand = match &unit.inner {
             ast::ExprUnitInner::Num(num) => Ok(Operand::from(*num)),
+            ast::ExprUnitInner::FloatNum(num) => Ok(Operand::from(*num)),
             ast::ExprUnitInner::Id(id) => {
                 let op = self.lookup_variable(id)?;
                 // Arrays cannot be used directly as scalar values.
@@ -519,11 +596,12 @@ impl FunctionGenerator<'_> {
                     })?
                     .return_dtype;
 
-                // `FunctionType::try_from` whitelists return types to Void/I32.
-                // In expression position, only I32 is usable; a void call in
-                // an expression is a source-level mistake.
+                // `FunctionType::try_from` whitelists return types to Void/I32/F32.
+                // In expression position, `void` is invalid; scalar results are
+                // materialised into a fresh SSA local of the matching type.
                 let res = match return_dtype {
                     Dtype::I32 => Operand::from(self.fresh_local(Dtype::I32)),
+                    Dtype::F32 => Operand::from(self.fresh_local(Dtype::F32)),
                     Dtype::Void => {
                         return Err(Error::InvalidExprUnit {
                             expr_unit: unit.clone(),
@@ -549,6 +627,11 @@ impl FunctionGenerator<'_> {
             ast::ExprUnitInner::MemberExpr(expr) => self.handle_member_expr(expr),
             ast::ExprUnitInner::Reference(id) => {
                 return self.handle_reference_expr(id);
+            }
+            ast::ExprUnitInner::As(inner, ty) => {
+                let value = self.handle_expr_unit(inner)?;
+                let target = Dtype::from(ty.as_ref());
+                Ok(self.coerce_to(value, &target))
             }
         }?;
 
@@ -712,6 +795,13 @@ impl FunctionGenerator<'_> {
     fn handle_arith_biop_expr(&mut self, expr: &ast::ArithBiOpExpr) -> Result<Operand, Error> {
         let left = self.handle_arith_expr(&expr.left)?;
         let right = self.handle_arith_expr(&expr.right)?;
+        if matches!(left.dtype(), Dtype::F32) || matches!(right.dtype(), Dtype::F32) {
+            let left = self.coerce_to_f32(left);
+            let right = self.coerce_to_f32(right);
+            let dst = Operand::from(self.fresh_local(Dtype::F32));
+            self.emit_fbiop(FloatBinOp::from(&expr.op), left, right, dst.clone());
+            return Ok(dst);
+        }
         let dst = Operand::from(self.fresh_local(Dtype::I32));
         self.emit_biop(ArithBinOp::from(&expr.op), left, right, dst.clone());
         Ok(dst)

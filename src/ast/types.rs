@@ -13,6 +13,8 @@ pub type Pos = usize;
 pub enum BuiltIn {
     /// The 32-bit signed integer type (`int`).
     Int,
+    /// The 32-bit floating-point type (`f32`).
+    Float,
 }
 
 /// The inner representation of a type specifier, distinguishing between
@@ -25,6 +27,8 @@ pub enum TypeSpecifierInner {
     Composite(String),
     /// A reference to another type specifier (e.g., `&int`).
     Reference(Box<TypeSpecifier>),
+    /// A fixed-length array type, e.g. `[i32; 4]`.
+    Array(Box<TypeSpecifier>, usize),
 }
 
 /// A fully-annotated type specifier, pairing the type's inner representation

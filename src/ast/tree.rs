@@ -696,6 +696,9 @@ impl DisplayAsTree for ExprUnit {
         new_indent.push(is_last);
         match &self.inner {
             ExprUnitInner::Num(n) => writeln!(f, "{}Num({})", tree_indent(&new_indent, true), n),
+            ExprUnitInner::FloatNum(v) => {
+                writeln!(f, "{}FloatNum({})", tree_indent(&new_indent, true), v)
+            }
             ExprUnitInner::Id(id) => writeln!(f, "{}Id({})", tree_indent(&new_indent, true), id),
             ExprUnitInner::ArithExpr(ae) => ae.fmt_tree(f, &new_indent, true),
             ExprUnitInner::FnCall(fc) => fc.fmt_tree(f, &new_indent, true),
@@ -703,6 +706,13 @@ impl DisplayAsTree for ExprUnit {
             ExprUnitInner::MemberExpr(me) => me.fmt_tree(f, &new_indent, true),
             ExprUnitInner::Reference(id) => {
                 writeln!(f, "{}Ref({})", tree_indent(&new_indent, true), id)
+            }
+            ExprUnitInner::As(inner, ty) => {
+                writeln!(f, "{}As", tree_indent(&new_indent, true))?;
+                let mut cast_indent = new_indent.clone();
+                cast_indent.push(true);
+                inner.fmt_tree(f, &cast_indent, false)?;
+                writeln!(f, "{}Type({})", tree_indent(&cast_indent, true), ty.inner)
             }
         }
     }

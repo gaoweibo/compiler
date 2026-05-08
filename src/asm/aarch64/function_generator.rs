@@ -465,6 +465,9 @@ impl<'a> FunctionGenerator<'a> {
     fn lower_int(&self, val: &ir::Operand) -> Result<Operand, Error> {
         match val {
             ir::Operand::Const(c) => Ok(Operand::Immediate(c.val)),
+            ir::Operand::FloatConst(_) => Err(Error::UnsupportedOperand {
+                what: format!("unsupported float operand: {}", val),
+            }),
             ir::Operand::Local(l) => {
                 if !matches!(l.dtype, ir::Dtype::I1 | ir::Dtype::I32) {
                     return Err(Error::UnsupportedDtype {
@@ -502,6 +505,9 @@ impl<'a> FunctionGenerator<'a> {
     fn lower_value(&self, val: &ir::Operand) -> Result<(Operand, RegSize), Error> {
         match val {
             ir::Operand::Const(c) => Ok((Operand::Immediate(c.val), RegSize::W32)),
+            ir::Operand::FloatConst(_) => Err(Error::UnsupportedOperand {
+                what: format!("unsupported float operand: {}", val),
+            }),
             ir::Operand::Local(l) => {
                 let size = match &l.dtype {
                     ir::Dtype::I1 | ir::Dtype::I32 => RegSize::W32,
@@ -572,6 +578,9 @@ impl<'a> FunctionGenerator<'a> {
                 PtrBase::Global(self.target.mangle_symbol(&g.name)),
                 None,
             )),
+            ir::Operand::FloatConst(_) => Err(Error::UnsupportedOperand {
+                what: format!("unsupported float operand: {}", val),
+            }),
             ir::Operand::Const(_) => Err(Error::UnsupportedOperand {
                 what: format!("unsupported pointer operand: {}", val),
             }),
@@ -581,6 +590,9 @@ impl<'a> FunctionGenerator<'a> {
     fn lower_index(&self, val: &ir::Operand) -> Result<IndexOperand, Error> {
         match val {
             ir::Operand::Const(c) => Ok(IndexOperand::Imm(c.val)),
+            ir::Operand::FloatConst(_) => Err(Error::UnsupportedOperand {
+                what: format!("unsupported float operand: {}", val),
+            }),
             ir::Operand::Local(l) => {
                 if !matches!(l.dtype, ir::Dtype::I1 | ir::Dtype::I32) {
                     return Err(Error::UnsupportedDtype {
@@ -603,6 +615,9 @@ impl<'a> FunctionGenerator<'a> {
     fn lower_index_imm(&self, val: &ir::Operand) -> Result<i64, Error> {
         match val {
             ir::Operand::Const(c) => Ok(c.val),
+            ir::Operand::FloatConst(_) => Err(Error::UnsupportedOperand {
+                what: format!("expected immediate struct field index, got: {}", val),
+            }),
             _ => Err(Error::UnsupportedOperand {
                 what: format!("expected immediate struct field index, got: {}", val),
             }),
@@ -620,7 +635,19 @@ impl<'a> FunctionGenerator<'a> {
             Store(s) => self.emit_store(s),
             Load(s) => self.emit_load(s),
             BiOp(s) => self.emit_biop(s),
+            FBiOp(_) => Err(Error::UnsupportedDtype {
+                dtype: ir::Dtype::F32,
+            }),
             Cmp(s) => self.emit_cmp(s),
+            FCmp(_) => Err(Error::UnsupportedDtype {
+                dtype: ir::Dtype::F32,
+            }),
+            SIToFP(_) => Err(Error::UnsupportedDtype {
+                dtype: ir::Dtype::F32,
+            }),
+            FPToSI(_) => Err(Error::UnsupportedDtype {
+                dtype: ir::Dtype::F32,
+            }),
             CJump(s) => self.emit_cjump(s),
             Jump(s) => {
                 self.emit_jump(s);
@@ -641,6 +668,11 @@ impl<'a> FunctionGenerator<'a> {
 
         let src_op = match src {
             ir::Operand::Const(c) => Operand::Immediate(c.val),
+            ir::Operand::FloatConst(_) => {
+                return Err(Error::UnsupportedOperand {
+                    what: format!("unsupported float operand: {}", src),
+                });
+            }
             ir::Operand::Local(l) => Operand::Register(Register::Virtual(l.id.0)),
             ir::Operand::Global(_) => {
                 return Err(Error::UnsupportedOperand {

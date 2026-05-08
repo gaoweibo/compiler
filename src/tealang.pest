@@ -43,6 +43,8 @@ op_mul = { "*" }
 op_div = { "/" }
 // Example: "let sum:i32 = 0;"
 op_assign = { "=" }
+// Example: "x as f32"
+kw_as = @{ "as" ~ WHITESPACE }
 // Example: "if !done { continue; }"
 op_not = { "!" }
 // Example: "if i < n { }"
@@ -104,6 +106,8 @@ kw_continue = @{ "continue" ~ &(WHITESPACE | semicolon) }
 kw_return = @{ "return" ~ &(WHITESPACE | semicolon) }
 // Example: "let count:i32 = 0;"
 kw_i32 = @{ "i32" ~ &(WHITESPACE | semicolon | comma | rparen | lbrace | rbrace | rbracket | op_assign) }
+// Example: "let rate:f32 = 0.5;"
+kw_f32 = @{ "f32" ~ &(WHITESPACE | semicolon | comma | rparen | lbrace | rbrace | rbracket | op_assign) }
 // Example: "use std;"
 kw_use = @{ "use" ~ WHITESPACE }
 
@@ -124,9 +128,15 @@ ref_type = {
 // Type specification: integer type, user-defined type, or reference type
 // Examples: "i32", "Node", "Queue", "&[i32]"
 type_spec = {
-    ref_type
+    array_type
+    | ref_type
     | kw_i32
+    | kw_f32
     | identifier
+}
+
+array_type = {
+    lbracket ~ type_spec ~ semicolon ~ num ~ rbracket
 }
 
 // Program structure
@@ -373,10 +383,16 @@ arith_mul_op = { op_mul | op_div }
 // Using postfix syntax to handle chaining: id[0].member[1]
 // Examples: "x", "10", "arr[i]", "node.value", "std::getint()", "0-x" (negative), "&arr"
 expr_unit = {
+    expr_unit_base ~ (kw_as ~ type_spec)?
+}
+
+expr_unit_base = {
     lparen ~ arith_expr ~ rparen
     | fn_call
     | ampersand ~ identifier           // address-of: &arr produces &[T] reference from array
+    | op_sub ~ float_num
     | op_sub ~ num  // negative number
+    | float_num
     | num
     | identifier ~ expr_suffix*
 }
@@ -392,6 +408,11 @@ expr_suffix = {
 // Examples: "0", "i", "cnt" in "arr[i]", "head[0]", "que[cnt]"
 index_expr = {
     num | identifier
+}
+
+// Floating-point literal, e.g. "3.14" or ".5"
+float_num = @{
+    (ASCII_DIGIT+ ~ "." ~ ASCII_DIGIT+) | ("." ~ ASCII_DIGIT+)
 }
 
 // Left values (assignable expressions) - reuses expr_suffix for chaining

@@ -418,9 +418,13 @@ impl TypeInference<'_> {
     fn type_of_arith_expr(&self, expr: &ast::ArithExpr) -> Result<Dtype, Error> {
         match &expr.inner {
             ast::ArithExprInner::ArithBiOpExpr(biop) => {
-                self.type_of_arith_expr(&biop.left)?;
-                self.type_of_arith_expr(&biop.right)?;
-                Ok(Dtype::I32)
+                let left = self.type_of_arith_expr(&biop.left)?;
+                let right = self.type_of_arith_expr(&biop.right)?;
+                if matches!(left, Dtype::F32) || matches!(right, Dtype::F32) {
+                    Ok(Dtype::F32)
+                } else {
+                    Ok(Dtype::I32)
+                }
             }
             ast::ArithExprInner::ExprUnit(unit) => self.type_of_expr_unit(unit),
         }
@@ -430,12 +434,17 @@ impl TypeInference<'_> {
     fn type_of_expr_unit(&self, unit: &ast::ExprUnit) -> Result<Dtype, Error> {
         match &unit.inner {
             ast::ExprUnitInner::Num(_) => Ok(Dtype::I32),
+            ast::ExprUnitInner::FloatNum(_) => Ok(Dtype::F32),
             ast::ExprUnitInner::Id(id) => self.resolve_variable(id),
             ast::ExprUnitInner::ArithExpr(expr) => self.type_of_arith_expr(expr),
             ast::ExprUnitInner::FnCall(call) => self.type_of_fn_call(call),
             ast::ExprUnitInner::ArrayExpr(expr) => self.type_of_array_expr(expr),
             ast::ExprUnitInner::MemberExpr(expr) => self.type_of_member_expr(expr),
             ast::ExprUnitInner::Reference(id) => self.type_of_reference(id),
+            ast::ExprUnitInner::As(inner, ty) => {
+                self.type_of_expr_unit(inner)?;
+                Ok(Dtype::from(ty.as_ref()))
+            }
         }
     }
 
@@ -630,6 +639,9 @@ impl TypeInference<'_> {
 
     fn check_compatible(symbol: &str, expected: &Dtype, actual: &Dtype) -> Result<(), Error> {
         if expected == actual {
+            return Ok(());
+        }
+        if matches!((expected, actual), (Dtype::I32, Dtype::F32) | (Dtype::F32, Dtype::I32)) {
             return Ok(());
         }
         Err(Error::TypeMismatch {

@@ -66,7 +66,8 @@ impl From<ast::TypeSpecifier> for Dtype {
 impl From<&ast::TypeSpecifier> for Dtype {
     fn from(a: &ast::TypeSpecifier) -> Self {
         match &a.inner {
-            ast::TypeSpecifierInner::BuiltIn(_) => Self::I32,
+            ast::TypeSpecifierInner::BuiltIn(ast::BuiltIn::Int) => Self::I32,
+            ast::TypeSpecifierInner::BuiltIn(ast::BuiltIn::Float) => Self::F32,
             ast::TypeSpecifierInner::Composite(name) => Self::Struct {
                 type_name: name.clone(),
             },
@@ -74,6 +75,9 @@ impl From<&ast::TypeSpecifier> for Dtype {
                 element: Box::new(Self::from(inner.as_ref())),
                 length: None,
             }),
+            ast::TypeSpecifierInner::Array(inner, len) => {
+                Self::array_of(Self::from(inner.as_ref()), *len)
+            }
         }
     }
 }

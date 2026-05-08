@@ -6,7 +6,7 @@
 //! general-purpose expression units that glue everything together.
 
 use super::ops::*;
-use super::types::Pos;
+use super::types::{Pos, TypeSpecifier};
 
 /// An lvalue — a memory location that can appear on the left side of an
 /// assignment.
@@ -194,6 +194,8 @@ impl FnCall {
 pub enum ExprUnitInner {
     /// An integer literal.
     Num(i32),
+    /// A floating-point literal.
+    FloatNum(f64),
     /// A simple variable identifier.
     Id(String),
     /// A parenthesised arithmetic sub-expression.
@@ -206,6 +208,8 @@ pub enum ExprUnitInner {
     MemberExpr(Box<MemberExpr>),
     /// A reference to a variable, e.g. `&x`.
     Reference(String),
+    /// A cast expression, e.g. `x as f32`.
+    As(Box<ExprUnit>, Box<TypeSpecifier>),
 }
 
 /// An expression unit — the leaf node of arithmetic expressions — paired

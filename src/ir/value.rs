@@ -98,15 +98,37 @@ impl Display for IntConst {
     }
 }
 
+/// A typed floating-point constant operand.
+#[derive(Clone)]
+pub struct FloatConst {
+    pub dtype: Dtype,
+    pub val: f64,
+}
+
+impl Display for FloatConst {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        let bits = match self.dtype {
+            Dtype::F32 => {
+                let widened = (self.val as f32) as f64;
+                widened.to_bits()
+            }
+            _ => self.val.to_bits(),
+        };
+        write!(f, "0x{:016X}", bits)
+    }
+}
+
 /// Instruction operand.
 ///
 /// Exactly one of:
 /// * a typed integer constant,
+/// * a typed floating-point constant,
 /// * a reference to a local SSA value inside the same function, or
 /// * a reference to a module-level global.
 #[derive(Clone)]
 pub enum Operand {
     Const(IntConst),
+    FloatConst(FloatConst),
     Local(Local),
     Global(GlobalRef),
 }
@@ -116,6 +138,7 @@ impl Operand {
     pub fn dtype(&self) -> &Dtype {
         match self {
             Operand::Const(c) => &c.dtype,
+            Operand::FloatConst(c) => &c.dtype,
             Operand::Local(l) => &l.dtype,
             Operand::Global(g) => &g.dtype,
         }
@@ -143,6 +166,7 @@ impl Display for Operand {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Operand::Const(c) => Display::fmt(c, f),
+            Operand::FloatConst(c) => Display::fmt(c, f),
             Operand::Local(l) => Display::fmt(l, f),
             Operand::Global(g) => Display::fmt(g, f),
         }
@@ -172,6 +196,15 @@ impl From<i32> for Operand {
         Operand::Const(IntConst {
             dtype: Dtype::I32,
             val: i64::from(v),
+        })
+    }
+}
+
+impl From<f64> for Operand {
+    fn from(v: f64) -> Self {
+        Operand::FloatConst(FloatConst {
+            dtype: Dtype::F32,
+            val: v,
         })
     }
 }
